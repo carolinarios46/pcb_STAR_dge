@@ -1,0 +1,1059 @@
+---
+title: "pcb_limmavoom"
+format: html
+editor: visual
+---
+
+## 0.0 Set Up
+
+### 0.1 Install necessary packages
+
+```{r}
+# if (!require("BiocManager", quietly = TRUE))
+#      install.packages("BiocManager")
+# BiocManager::install(c("limma", "tximport"))
+```
+
+```{r}
+library("edgeR")
+library("statmod")
+library("dplyr")
+library(DESeq2)
+library(edgeR)
+library(tidyverse)
+library(ape)
+library(vegan)
+library(GGally)
+library(arrayQualityMetrics)
+#library(rgl)
+library(adegenet)
+library(MASS)
+library(data.table)
+library(plyr)
+library(lmtest)
+library(reshape2)
+library(Rmisc)
+library(lmerTest)
+library("statmod")
+library(ggplot2)
+library(pheatmap)
+library("tximport")
+library(ComplexHeatmap)
+library(circlize)
+library(RColorBrewer)
+library(grid)
+library(GetoptLong)
+```
+
+### 0.2 file set up
+
+```{r}
+proj_dir <- "/Users/carolinarios/Documents/STAR_dge_analysis/pcb"
+data_dir <- file.path(proj_dir, "data")
+plot_dir <- file.path(proj_dir, "plots")
+```
+
+```{r}
+# Create data and plot directory if missing
+dir.create(data_dir, recursive = TRUE, showWarnings = FALSE)
+dir.create(plot_dir, recursive = TRUE, showWarnings = FALSE)
+```
+
+```{r}
+count_dir <- file.path(data_dir, "pcb_RSEM_results")
+sample_list <- read.csv(file.path(count_dir, "samples.tsv"), sep = "\t", header=FALSE)
+sample_list <- sample_list$V1
+```
+
+```{r}
+files <- file.path(count_dir, paste0(sample_list, ".genes.results"))
+names(files) <- paste0(sample_list)
+# Gene-level quantification
+txi.rsem <- tximport(files, type = "rsem", txIn = TRUE, txOut = FALSE)
+head(txi.rsem$counts)
+```
+
+```{r}
+pcb.count <- txi.rsem$counts
+# remove samples with zero library size
+zero_lib <- colSums(pcb.count) == 0
+which(zero_lib) # 062C_NB_4_S137_L007, 091C_ER_6_S99_L007, 035C_ER_0_S70_L007, 077C_KC_6_S78_L007
+
+# remove them
+pcb.count <- pcb.count[, !zero_lib] 
+colnames(pcb.count)
+```
+
+```{r}
+pcb.count.input = round(pcb.count)
+```
+
+```{r}
+pcb.snames <- colnames(pcb.count.input)
+```
+
+```{r, echo=false}
+conc <- substr(pcb.snames, 9, 9)
+pop <- substr(pcb.snames, 6, 7)
+conc <- as.numeric(conc)
+chem <- substr(pcb.snames, 4, 4)
+conc
+pop
+chem
+sample_id <- paste(conc, pop, substr(pcb.snames, 1, 3), sep = ".")
+sample_id
+group <- interaction (conc, pop)
+group
+pcb_metadata.df <- data.frame(pcb.snames, sample_id, conc, pop, group)
+targets <- pcb_metadata.df
+```
+
+```{r}
+colnames(pcb.count.input) <- sample_id
+colnames(pcb.count.input)
+```
+
+```{r}
+ggplot(data= data.frame(rowMeans(pcb.count.input)), 
+       aes(x = rowMeans.pcb.count.input.)) +
+  geom_histogram(fill = "grey") +
+  xlim(0, 500) +
+  ylim(0, 1100) +
+  theme_classic() +
+  labs(title = "Distribution of unfiltered reads") +
+  labs(y= "Density", x = "Raw read counts",
+       title = "Read count distribution: untransformed, normalized, unfiltered")
+```
+
+### 1.1 by-group filtering
+
+```{r}
+# Make a DGEList object for edgeR
+y <- DGEList(counts = pcb.count.input, remove.zeros = TRUE)
+nrow(y$counts) #30651 genes
+
+#keep based on presence on presence in one treatment group
+pop_list <- unique(targets$pop) 
+y_list <- list()
+
+for (pop in pop_list){
+  for (i in 0:6) {
+    name <- paste("y", i, pop, sep = ".") 
+    y_list[[name]] <- y[,grep(paste(i, pop, sep = "."), rownames(y$samples))]
+  }
+}
+```
+
+```{r}
+gene_list <- list()
+
+for (pop in pop_list){
+  for (i in 0:6){
+    name <- paste("y", i, pop, sep=".")
+    print(colnames(y_list[[name]])) #check correct samples are in there
+    keep <- paste("y", i, pop, sep=".")
+    keep <- rowSums(cpm(y_list[[name]])>0.5) >=3 
+    print(table(keep))
+    y_list[[name]] <- y_list[[name]][keep,]
+    genes <- paste("y", i, pop, "genes", sep=".")
+    gene_list[[genes]] <- data.frame(row.names(y_list[[name]]))
+    colnames(gene_list[[genes]]) <- "genes"
+    print(head(y_list[[name]]))
+    print(gene_list[[genes]])
+  }
+}
+```
+
+```{r}
+all_treatment_genes <- rbind(gene_list[["y.0.SC.genes"]], gene_list[["y.1.SC.genes"]], gene_list[["y.2.SC.genes"]], gene_list[["y.3.SC.genes"]], gene_list[["y.4.SC.genes"]], gene_list[["y.5.SC.genes"]], gene_list[["y.6.SC.genes"]], gene_list[["y.0.NB.genes"]], gene_list[["y.1.NB.genes"]], gene_list[["y.2.NB.genes"]], gene_list[["y.3.NB.genes"]], gene_list[["y.4.NB.genes"]], gene_list[["y.5.NB.genes"]], gene_list[["y.6.NB.genes"]], gene_list[["y.0.KC.genes"]], gene_list[["y.2.KC.genes"]], gene_list[["y.3.KC.genes"]], gene_list[["y.4.KC.genes"]], gene_list[["y.5.KC.genes"]], gene_list[["y.6.KC.genes"]], gene_list[["y.0.ER.genes"]], gene_list[["y.1.ER.genes"]], gene_list[["y.2.ER.genes"]], gene_list[["y.3.ER.genes"]], gene_list[["y.4.ER.genes"]], gene_list[["y.5.ER.genes"]], gene_list[["y.6.ER.genes"]])
+
+final_keep <- (unique(all_treatment_genes))
+row.names(final_keep) <- final_keep$genes
+x <- merge(pcb.count.input, final_keep, by=0)
+z <- x[,-c(1, 137)]
+y <- DGEList(counts = z, remove.zeros = TRUE)
+nrow(y$counts) #23669
+```
+
+```{r}
+y <- calcNormFactors(y)
+# Calculate logCPM
+df_log <- cpm(y, log = TRUE, prior.count = 2)
+write.table(df_log, file=file.path(data_dir, "count_matrix_dflog.txt"), quote=F, sep = "\t")
+save(df_log, file = file.path(data_dir, "count_matrix_dflog.RData"))
+```
+
+### 1.2 check filtered data
+
+```{r}
+# Plot filtered data
+ggplot(data = data.frame(rowMeans(df_log)), 
+       aes(x = rowMeans.df_log.) ) +
+  geom_histogram(fill = "grey") +
+  theme_classic() +
+  labs(y = "Density", x = "Filtered read counts (logCPM)",
+       title = "Distribution of normalized, filtered read counts")
+```
+
+### 1.3 Reorder df_log
+
+```{r}
+#reorder columns by group
+
+# Step 1: Group columns by prefix
+sc_0_cols <- grep("0.SC", colnames(df_log))
+sc_1_cols <- grep("1.SC", colnames(df_log))
+sc_2_cols <- grep("2.SC", colnames(df_log))
+sc_3_cols <- grep("3.SC", colnames(df_log))
+sc_4_cols <- grep("4.SC", colnames(df_log))
+sc_5_cols <- grep("5.SC", colnames(df_log))
+sc_6_cols <- grep("6.SC", colnames(df_log))
+er_0_cols <- grep("0.ER", colnames(df_log))
+er_1_cols <- grep("1.ER", colnames(df_log))
+er_2_cols <- grep("2.ER", colnames(df_log))
+er_3_cols <- grep("3.ER", colnames(df_log))
+er_4_cols <- grep("4.ER", colnames(df_log))
+er_5_cols <- grep("5.ER", colnames(df_log))
+er_6_cols <- grep("6.ER", colnames(df_log))
+kc_0_cols <- grep("0.KC", colnames(df_log))
+kc_1_cols <- grep("1.KC", colnames(df_log))
+kc_2_cols <- grep("2.KC", colnames(df_log))
+kc_3_cols <- grep("3.KC", colnames(df_log))
+kc_4_cols <- grep("4.KC", colnames(df_log))
+kc_5_cols <- grep("5.KC", colnames(df_log))
+kc_6_cols <- grep("6.KC", colnames(df_log))
+nb_0_cols <- grep("0.NB", colnames(df_log))
+nb_1_cols <- grep("1.NB", colnames(df_log))
+nb_2_cols <- grep("2.NB", colnames(df_log))
+nb_3_cols <- grep("3.NB", colnames(df_log))
+nb_4_cols <- grep("4.NB", colnames(df_log))
+nb_5_cols <- grep("5.NB", colnames(df_log))
+nb_6_cols <- grep("6.NB", colnames(df_log))
+
+
+# Step 2: Reorder the DataFrame
+ordered_indices = c(sc_0_cols, sc_1_cols, sc_2_cols, sc_3_cols, sc_4_cols, sc_5_cols, sc_6_cols, nb_0_cols, nb_1_cols, nb_2_cols, nb_3_cols, nb_4_cols, nb_5_cols, nb_6_cols, kc_0_cols, kc_1_cols, kc_2_cols, kc_3_cols, kc_4_cols, kc_5_cols, kc_6_cols, er_0_cols, er_1_cols, er_2_cols, er_3_cols, er_4_cols, er_5_cols, er_6_cols)
+df_log_reordered = df_log[,ordered_indices]
+
+colnames(df_log_reordered)
+```
+
+### 1.4 group average of df_log
+
+```{r}
+#avg DEG across groups
+df_log_reordered_group_avg <- sapply(unique(substr(colnames(df_log_reordered), 1, 4)), function(grp) {
+  cols_in_group <- which(substr(colnames(df_log_reordered), 1, 4) == grp)
+  rowMeans(df_log_reordered[, cols_in_group, drop = FALSE], na.rm = TRUE)
+})
+
+df_grouped_means <- as.data.frame(df_log_reordered_group_avg)
+rownames(df_grouped_means) <- rownames(df_log_reordered)
+```
+
+```{r}
+write.csv(df_log_reordered_group_avg, file.path(data_dir, "pcb_df_log_reordered_group_avg.csv"), row.names = TRUE, col.names = TRUE)
+```
+
+## 2.0 Clustering Plots
+
+### 2.1 MDS
+
+```{r}
+plotMDS(y, col=as.numeric(conc), )
+```
+
+### 2.2 PCOA
+
+```{r}
+# Export pcoa loadings
+dds.pcoa = pcoa(vegdist(t(df_log <- cpm(y, log = TRUE, prior.count = 2)),
+                          method = "euclidean") / 1000)
+
+# Create df of MDS vector loading
+scores <- dds.pcoa$vectors
+
+## Plot pcoa loadings of each sample, grouped by time point and pCO2 treatment
+
+# Calculate % variation explained by each eigenvector
+percent <- dds.pcoa$values$Eigenvalues
+cumulative_percent_variance <- (percent / sum( percent)) * 100
+
+# Prepare information for pcoa plot, then plot
+color <- c("steelblue1", "tomato1", "goldenrod1", "springgreen1")
+par(mfrow = c(1, 1))
+plot(
+  scores[, 1],
+  scores[, 2],
+  cex = .5,
+  cex.axis = 1,
+  cex.lab = 1.25,
+  xlab = paste("PC1, ", round(cumulative_percent_variance[1], 2), "%"),
+  ylab = paste("PC2, ", round(cumulative_percent_variance[2], 2), "%")
+  )
+
+# Add visual groupings to pcoa plot
+ordihull(
+  scores,
+  as.factor(pcb_metadata.df$pop),
+  border = NULL,
+  lty = 2,
+  lwd = .5,
+  label = F,
+  col = color,
+  draw = "polygon",
+  alpha = 100,
+  cex = .5
+  )
+
+ordispider(scores, as.factor(pcb_metadata.df$group), label = F) # Vectors connecting samples in same pCO2 x time group
+
+ordilabel(scores, cex = 0.5) # Label sample IDs
+```
+
+```{r}
+logCPM.pca <- prcomp(t (df_log))
+logCPM.pca.proportionvariances <-
+((logCPM.pca$sdev ^ 2) / (sum(logCPM.pca$sdev ^ 2))) * 100
+
+## Do treatment groups fully segregate? Wrap samples by dose x pop, not just dose
+# Replot using logCPM.pca
+plot(
+  logCPM.pca$x,
+  type = "n",
+  main = NA,
+  xlab = paste("PC1, ", round(logCPM.pca.proportionvariances[1], 2), "%"),
+  ylab = paste("PC2, ", round(logCPM.pca.proportionvariances[2], 2), "%")
+  )
+
+points(logCPM.pca$x,
+       col = "black",
+       pch = 16,
+       cex = 1)
+       colors2 <-
+       c(colors()[1:20])
+       
+       ordihull(
+       logCPM.pca$x,
+       pcb_metadata.df$group,
+       border = NULL,
+       lty = 2,
+       lwd = .5,
+       col = colors2,
+       draw = "polygon",
+       alpha = 75,
+       cex = .5,
+       label = T
+       )
+```
+
+## 3.0 Voom Transformation and Calculation of Variance Weights
+
+```{r}
+targets$conc <- as.numeric(targets$conc)
+targets$pop <- as.factor(targets$pop)
+targets$pop <- factor(targets$pop, ordered = FALSE)
+targets$pop <- relevel(targets$pop, ref = "SC")
+targets$group <- as.factor(targets$group)
+head(targets)
+class(targets)
+```
+
+#### 3.1 Sum-to-zero parameterization
+
+```{r}
+pcb_metadata.df$pop <- factor(pcb_metadata.df$pop, levels = c("SC","ER","KC","NB"))
+contrasts(pcb_metadata.df$pop) <- contr.sum(4)
+contrasts(pcb_metadata.df$pop)
+# pop1 = popSC
+# pop2 = popER
+# pop3 = popKC
+# popNB = (-pop1 + -pop2 + -pop3)
+```
+
+```{r}
+#rename pop contrasts variables to be more meaningful
+colnames(contrasts(pcb_metadata.df$pop)) <- c("SC", "ER", "KC")
+```
+
+#### 3.2 Voom model fit
+
+```{r}
+design_multi <- model.matrix(~1 + conc + pop + conc:pop, data=pcb_metadata.df) #limma model which each coefficient corresponds with a group mean
+rownames(design_multi) <- colnames(y)
+Voom <- voom(y, design_multi, plot = T)
+```
+
+```{r}
+# Fit using Voom
+lm_Voom_fit_stz <- lmFit(Voom, design_multi)
+```
+
+```{r}
+head(coef(lm_Voom_fit_stz))
+```
+
+### 3.3 Global contrast matrix
+
+```{r}
+###Global contrast matrix
+cont.matrix <- cbind(ConcMainEffect=c(0,1,0,0,0,0,0,0), PopMainEffect=c(0,0,1,1,1,0,0,0), Inter=c(0,0,0,0,0,1,1,1))
+```
+
+```{r}
+fit_glb <- contrasts.fit(lm_Voom_fit_stz, cont.matrix)
+fitl_glb <- eBayes(fit_glb)
+
+results_glb <- decideTests(fit_glb, method="global", adjust.method = "fdr")
+summary(results_glb)
+plotMD(results_glb)
+vennDiagram(results_glb)
+heatDiagram(results_glb, fit_glb$coefficients)
+heatDiagram(results_glb, fit_glb$coefficients, primary = "ConcMainEffect")
+
+write.fit(fit_glb, adjust="fdr", method="global", file=file.path(data_dir, "StzGlobalDEresults_treatmentFilter.txt"))
+
+stzglobalresults<-read.delim2(file=file.path(data_dir, "StzGlobalDEresults_treatmentFilter.txt"), header=T)
+##Conc main effect
+length(which(stzglobalresults$P.value.adj.ConcMainEffect < 0.05)) #3214
+##Pop main effect
+length(which(stzglobalresults$P.value.adj.PopMainEffect < 0.05)) #3462
+##Inter main effect
+length(which(stzglobalresults$P.value.adj.Inter < 0.05)) #1124
+```
+
+```{r}
+global_stz_Pop_sig <- subset(stzglobalresults, P.value.adj.PopMainEffect < 0.05)[,1]
+global_stz_Conc_sig <- subset(stzglobalresults, P.value.adj.ConcMainEffect < 0.05)[,1]
+global_stz_inter_sig <- subset(stzglobalresults, P.value.adj.Inter < 0.05)[,1]
+```
+
+### 3.4 grp avg normalized by intercept (grand mean?)
+
+```{r}
+intercepts <- lm_Voom_fit_stz$coefficients[, "(Intercept)"]
+
+df_norm <- sweep(df_log_reordered_group_avg, 1, intercepts, FUN = "-")
+```
+
+### 3.4.1 Complex heatmap of interaction genes group average norm by intercept
+
+```{r}
+cols <- colnames(df_norm)
+
+# Extract population labels (everything after the dot)
+pop_raw <- sub(".*\\.", "", colnames(df_norm))
+
+pop_map <- c("NB" = "R1", "SC" = "S1", "ER" = "R2", "KC" = "S2")
+
+pop_labels <- pop_map[pop_raw]
+
+# Convert pop labels to factor
+pop_factor <- factor(pop_labels, levels = c("R1", "S1", "R2", "S2"))
+
+# Extract numeric dose (everything before the dot)
+dose_idx <- as.numeric(sub("\\..*", "", cols))
+dose_levels <- c("C", "0.006", "0.06", "0.6", "6", "60", "600")
+dose_text <- dose_levels[dose_idx + 1]
+
+dose_norm <- (dose_idx - min(dose_idx)) / (max(dose_idx) - min(dose_idx))
+
+# Northern/Southern
+# Map populations to regions
+region_labels <- ifelse(pop_labels %in% c("R1","S1"), "Northern", "Southern")
+
+# Identify contiguous column slices
+region_slices <- rle(region_labels)  # lengths and values of contiguous regions
+n_slices <- length(region_slices$lengths)
+
+# Identify the contiguous indices for each region
+northern_idx <- which(region_labels == "Northern")
+southern_idx <- which(region_labels == "Southern")
+
+# --- Create black wedge gradient for dose ---
+# normalize dose 0–1 range, map to grayscale from white→black
+dose_pal <- colorRamp2(c(0,1), c("white", "black"))
+
+
+pop_colors <- c("R1" = "#2166ac",   # dark blue
+                "S1" = "#92c5de",   # light blue
+                "R2" = "#FF0000",   # dark orange
+                "S2" = "#f4a582")   # light orange
+
+col_fun <- circlize::colorRamp2(
+  c(-2, 0, 2),
+  c("aquamarine", "black", "yellow")
+)
+
+# --- Create annotations ---
+ha <- HeatmapAnnotation(
+  Region = anno_empty(border=FALSE),
+  Population = anno_block(
+    gp = gpar(fill = pop_colors, col = NA),
+    labels = levels(pop_factor),
+    labels_gp = gpar(col ="black", fontsize = 10, fontface ="bold")
+  ),
+  `Conc (uM)` = anno_simple(
+    x = dose_norm,
+    col = dose_pal,
+    height = unit(4, "mm"),
+    border = TRUE
+  ),
+  Dose_label = anno_text(
+    dose_text,
+    which = "column",
+    rot = 90,
+    location = 0.5,
+    just = "center",
+    gp = gpar(col = "black", fontsize = 8)
+  ),
+  annotation_name_side = "left",       # shows labels on the left side
+  annotation_name_gp = gpar(fontsize = 10, fontface = "bold")
+)
+mat_scaled <- t(scale(t(as.matrix(df_norm[global_stz_inter_sig, ]))))
+
+ht <- Heatmap(
+  mat_scaled,
+  column_split = pop_factor,
+  name = "Expression (z)",
+  col = col_fun,
+  cluster_columns = FALSE,
+  cluster_rows = TRUE,
+  show_row_names = FALSE,
+  top_annotation = ha,
+  row_title = "Genes",
+  column_title = "Interactions genes in response to PCB-126",
+  heatmap_legend_param = list(title = "Row z-score")
+)
+
+# --- Draw heatmap ---
+png(file.path(plot_dir, "pcb_sumzero_grp_avg.gene.inter.heatmap.NSblocks.png"), width=2000, height=1200, res=150)
+
+ht_drawn <- draw(ht, heatmap_legend_side="right", annotation_legend_side="right")
+
+group_block_anno = function(group, Region_anno, gp = gpar(),
+    label = NULL, label_gp = gpar()) {
+
+    seekViewport(qq("annotation_@{Region_anno}_@{min(group)}"))
+    loc1 = deviceLoc(x = unit(0, "npc"), y = unit(0, "npc"))
+    seekViewport(qq("annotation_@{Region_anno}_@{max(group)}"))
+    loc2 = deviceLoc(x = unit(1, "npc"), y = unit(1, "npc"))
+
+    seekViewport("global")
+    grid.rect(loc1$x, loc1$y, width = loc2$x - loc1$x, height = loc2$y - loc1$y,
+        just = c("left", "bottom"), gp = gp)
+    if(!is.null(label)) {
+        grid.text(label, x = (loc1$x + loc2$x)*0.5, y = (loc1$y + loc2$y)*0.5, gp = label_gp)
+    }
+}
+
+group_block_anno(1:2, "Region", gp = gpar(fill = "#99999900"), label = "Northern")
+group_block_anno(3:4, "Region", gp = gpar(fill = "#99999900"), label = "Southern")
+
+decorate_annotation("Population", {
+  grid.text("Population",
+            x = unit(-1, "mm"),      # move it left of the annotation bar
+            y = 0.5,                 # vertically centered
+            just = "right",          # right-align the text to the annotation
+            rot = 0,                 # 0° → horizontal text
+            gp = gpar(fontsize = 10, fontface = "bold"))
+})
+
+dev.off()
+```
+
+### 3.5 Group average, normalization by population control, within population z-score scaling
+
+#### 3.5.1 Interaction genes (grp avg, pop ctl norm, w/i pop z-score)
+
+```{r}
+#Create copy of df_log_reordered_group_avg to store relative values, trimmed to interaction genes
+df_norm_inter_grp_avg <- df_log_reordered_group_avg[global_stz_inter_sig,]
+#define groups
+groups <- c("SC", "NB", "KC", "ER")
+```
+
+```{r}
+for (g in groups) {
+  cols <- grep(paste0("\\.", g, "$"), colnames(df_norm_inter_grp_avg))
+  control <- df_norm_inter_grp_avg[, paste0("0.", g)]
+  df_norm_inter_grp_avg[, cols] <- sweep(df_norm_inter_grp_avg[, cols], 1, control, "-") #subtract pop ctl value from all 
+} 
+
+#z-score scaling w/i each pop
+df_norm_inter_grp_avg_z_ctrl <- df_norm_inter_grp_avg
+for (pop in unique(pop_labels)) {
+  cols <- grep(paste0("\\.", pop, "$"), colnames(df_norm_inter_grp_avg_z_ctrl))
+  df_norm_inter_grp_avg_z_ctrl[, cols] <- t(scale(t(df_norm_inter_grp_avg_z_ctrl[, cols])))
+}
+```
+
+#### 3.5.2 Complex heatmap interaction genes
+
+```{r}
+cols <- colnames(df_norm_inter_grp_avg_z_ctrl)
+
+# Extract population labels (everything after the dot)
+pop_raw <- sub(".*\\.", "", colnames(df_norm_inter_grp_avg_z_ctrl))
+
+pop_map <- c("NB" = "R1", "SC" = "S1", "ER" = "R2", "KC" = "S2")
+
+pop_labels <- pop_map[pop_raw]
+
+# Convert pop labels to factor
+pop_factor <- factor(pop_labels, levels = c("R1", "S1", "R2", "S2"))
+
+# Extract numeric dose (everything before the dot)
+dose_idx <- as.numeric(sub("\\..*", "", cols))
+dose_levels <- c("C", "0.006", "0.06", "0.6", "6", "60", "600")
+dose_text <- dose_levels[dose_idx + 1]
+
+dose_norm <- (dose_idx - min(dose_idx)) / (max(dose_idx) - min(dose_idx))
+
+# Northern/Southern
+# Map populations to regions
+region_labels <- ifelse(pop_labels %in% c("R1","S1"), "Northern", "Southern")
+
+# Identify contiguous column slices
+region_slices <- rle(region_labels)  # lengths and values of contiguous regions
+n_slices <- length(region_slices$lengths)
+
+# Identify the contiguous indices for each region
+northern_idx <- which(region_labels == "Northern")
+southern_idx <- which(region_labels == "Southern")
+
+# --- Create black wedge gradient for dose ---
+# normalize dose 0–1 range, map to grayscale from white→black
+dose_pal <- colorRamp2(c(0,1), c("white", "black"))
+
+
+pop_colors <- c("R1" = "#2166ac",   # dark blue
+                "S1" = "#92c5de",   # light blue
+                "R2" = "#FF0000",   # dark orange
+                "S2" = "#f4a582")   # light orange
+
+col_fun <- circlize::colorRamp2(
+  c(-2, 0, 2),
+  c("aquamarine", "black", "yellow")
+)
+
+# --- Create annotations ---
+ha <- HeatmapAnnotation(
+  Region = anno_empty(border=FALSE),
+  Population = anno_block(
+    gp = gpar(fill = pop_colors, col = NA),
+    labels = levels(pop_factor),
+    labels_gp = gpar(col ="black", fontsize = 10, fontface ="bold")
+  ),
+  `Conc (uM)` = anno_simple(
+    x = dose_norm,
+    col = dose_pal,
+    height = unit(4, "mm"),
+    border = TRUE
+  ),
+  Dose_label = anno_text(
+    dose_text,
+    which = "column",
+    rot = 90,
+    location = 0.5,
+    just = "center",
+    gp = gpar(col = "black", fontsize = 8)
+  ),
+  annotation_name_side = "left",       # shows labels on the left side
+  annotation_name_gp = gpar(fontsize = 10, fontface = "bold")
+)
+
+ht <- Heatmap(
+  df_norm_inter_grp_avg_z_ctrl,
+  column_split = pop_factor,
+  name = "Expression (z)",
+  col = col_fun,
+  cluster_columns = FALSE,
+  cluster_rows = TRUE,
+  show_row_names = FALSE,
+  top_annotation = ha,
+  row_title = "Genes",
+  column_title = "Interactions genes in response to PCB-126",
+  heatmap_legend_param = list(title = "Row z-score")
+)
+
+# --- Draw heatmap ---
+png(file.path(plot_dir, "pcb_sumzero_grp_avg_pop_norm.gene.inter.heatmap.png"), width=2000, height=1200, res=150)
+
+ht_drawn <- draw(ht, heatmap_legend_side="right", annotation_legend_side="right")
+
+group_block_anno = function(group, Region_anno, gp = gpar(),
+    label = NULL, label_gp = gpar()) {
+
+    seekViewport(qq("annotation_@{Region_anno}_@{min(group)}"))
+    loc1 = deviceLoc(x = unit(0, "npc"), y = unit(0, "npc"))
+    seekViewport(qq("annotation_@{Region_anno}_@{max(group)}"))
+    loc2 = deviceLoc(x = unit(1, "npc"), y = unit(1, "npc"))
+
+    seekViewport("global")
+    grid.rect(loc1$x, loc1$y, width = loc2$x - loc1$x, height = loc2$y - loc1$y,
+        just = c("left", "bottom"), gp = gp)
+    if(!is.null(label)) {
+        grid.text(label, x = (loc1$x + loc2$x)*0.5, y = (loc1$y + loc2$y)*0.5, gp = label_gp)
+    }
+}
+
+group_block_anno(1:2, "Region", gp = gpar(fill = "#99999900"), label = "Northern")
+group_block_anno(3:4, "Region", gp = gpar(fill = "#99999900"), label = "Southern")
+
+decorate_annotation("Population", {
+  grid.text("Population",
+            x = unit(-1, "mm"),      # move it left of the annotation bar
+            y = 0.5,                 # vertically centered
+            just = "right",          # right-align the text to the annotation
+            rot = 0,                 # 0° → horizontal text
+            gp = gpar(fontsize = 10, fontface = "bold"))
+})
+
+dev.off()
+```
+
+#### 3.5.3 Concentration genes (grp avg, pop ctl norm, w/i pop z-score)
+
+```{r}
+#Create copy of df_log_reordered_group_avg to store relative values, trimmed to interaction genes
+df_norm_conc_grp_avg <- df_log_reordered_group_avg[global_stz_Conc_sig,]
+#define groups
+groups <- c("SC", "NB", "KC", "ER")
+```
+
+```{r}
+for (g in groups) {
+  cols <- grep(paste0("\\.", g, "$"), colnames(df_norm_conc_grp_avg))
+  control <- df_norm_conc_grp_avg[, paste0("0.", g)]
+  df_norm_conc_grp_avg[, cols] <- sweep(df_norm_conc_grp_avg[, cols], 1, control, "-")
+}
+
+#z-score scaling w/i each pop
+df_norm_conc_grp_avg_z_ctrl <- df_norm_conc_grp_avg
+for (pop in unique(pop_labels)) {
+  cols <- grep(paste0("\\.", pop, "$"), colnames(df_norm_conc_grp_avg_z_ctrl))
+  df_norm_conc_grp_avg_z_ctrl[, cols] <- t(scale(t(df_norm_conc_grp_avg_z_ctrl[, cols])))
+}
+
+#too large, top 2000 genes
+```
+
+#### 3.5.4 Complex heatmap conc genes
+
+```{r}
+cols <- colnames(df_norm_conc_grp_avg_z_ctrl)
+
+# Extract population labels (everything after the dot)
+pop_raw <- sub(".*\\.", "", colnames(df_norm_conc_grp_avg_z_ctrl))
+
+pop_map <- c("NB" = "R1", "SC" = "S1", "ER" = "R2", "KC" = "S2")
+
+pop_labels <- pop_map[pop_raw]
+
+# Convert pop labels to factor
+pop_factor <- factor(pop_labels, levels = c("R1", "S1", "R2", "S2"))
+
+# Extract numeric dose (everything before the dot)
+dose_idx <- as.numeric(sub("\\..*", "", cols))
+dose_levels <- c("C", "0.006", "0.06", "0.6", "6", "60", "600")
+dose_text <- dose_levels[dose_idx + 1]
+
+dose_norm <- (dose_idx - min(dose_idx)) / (max(dose_idx) - min(dose_idx))
+
+# Northern/Southern
+# Map populations to regions
+region_labels <- ifelse(pop_labels %in% c("R1","S1"), "Northern", "Southern")
+
+# Identify contiguous column slices
+region_slices <- rle(region_labels)  # lengths and values of contiguous regions
+n_slices <- length(region_slices$lengths)
+
+# Identify the contiguous indices for each region
+northern_idx <- which(region_labels == "Northern")
+southern_idx <- which(region_labels == "Southern")
+
+# --- Create black wedge gradient for dose ---
+# normalize dose 0–1 range, map to grayscale from white→black
+dose_pal <- colorRamp2(c(0,1), c("white", "black"))
+
+
+pop_colors <- c("R1" = "#2166ac",   # dark blue
+                "S1" = "#92c5de",   # light blue
+                "R2" = "#FF0000",   # dark orange
+                "S2" = "#f4a582")   # light orange
+
+col_fun <- circlize::colorRamp2(
+  c(-2, 0, 2),
+  c("aquamarine", "black", "yellow")
+)
+
+# --- Create annotations ---
+ha <- HeatmapAnnotation(
+  Region = anno_empty(border=FALSE),
+  Population = anno_block(
+    gp = gpar(fill = pop_colors, col = NA),
+    labels = levels(pop_factor),
+    labels_gp = gpar(col ="black", fontsize = 10, fontface ="bold")
+  ),
+  `Conc (uM)` = anno_simple(
+    x = dose_norm,
+    col = dose_pal,
+    height = unit(4, "mm"),
+    border = TRUE
+  ),
+  Dose_label = anno_text(
+    dose_text,
+    which = "column",
+    rot = 90,
+    location = 0.5,
+    just = "center",
+    gp = gpar(col = "black", fontsize = 8)
+  ),
+  annotation_name_side = "left",       # shows labels on the left side
+  annotation_name_gp = gpar(fontsize = 10, fontface = "bold")
+)
+
+ht <- Heatmap(
+  df_norm_conc_grp_avg_z_ctrl,
+  column_split = pop_factor,
+  name = "Expression (z)",
+  col = col_fun,
+  cluster_columns = FALSE,
+  cluster_rows = TRUE,
+  show_row_names = FALSE,
+  top_annotation = ha,
+  row_title = "Genes",
+  column_title = "Concentration genes in response to PCB-126",
+  heatmap_legend_param = list(title = "Row z-score")
+)
+
+# --- Draw heatmap ---
+png(file.path(plot_dir, "pcb_sumzero_grp_avg_pop_norm.gene.conc.heatmap.png"), width=2000, height=1200, res=150)
+
+ht_drawn <- draw(ht, heatmap_legend_side="right", annotation_legend_side="right")
+
+group_block_anno = function(group, Region_anno, gp = gpar(),
+    label = NULL, label_gp = gpar()) {
+
+    seekViewport(qq("annotation_@{Region_anno}_@{min(group)}"))
+    loc1 = deviceLoc(x = unit(0, "npc"), y = unit(0, "npc"))
+    seekViewport(qq("annotation_@{Region_anno}_@{max(group)}"))
+    loc2 = deviceLoc(x = unit(1, "npc"), y = unit(1, "npc"))
+
+    seekViewport("global")
+    grid.rect(loc1$x, loc1$y, width = loc2$x - loc1$x, height = loc2$y - loc1$y,
+        just = c("left", "bottom"), gp = gp)
+    if(!is.null(label)) {
+        grid.text(label, x = (loc1$x + loc2$x)*0.5, y = (loc1$y + loc2$y)*0.5, gp = label_gp)
+    }
+}
+
+group_block_anno(1:2, "Region", gp = gpar(fill = "#99999900"), label = "Northern")
+group_block_anno(3:4, "Region", gp = gpar(fill = "#99999900"), label = "Southern")
+
+decorate_annotation("Population", {
+  grid.text("Population",
+            x = unit(-1, "mm"),      # move it left of the annotation bar
+            y = 0.5,                 # vertically centered
+            just = "right",          # right-align the text to the annotation
+            rot = 0,                 # 0° → horizontal text
+            gp = gpar(fontsize = 10, fontface = "bold"))
+})
+
+dev.off()
+```
+
+#### 3.5.5 Population genes (grp avg, grand mean norm?, full exp z-scaling)
+
+```{r}
+intercepts <- lm_Voom_fit_stz$coefficients[, "(Intercept)"]
+
+df_norm <- sweep(df_log_reordered_group_avg, 1, intercepts, FUN = "-")
+
+df_norm_pop_grd_mean <- df_norm[global_stz_Pop_sig,]
+```
+
+#### 3.5.6 Complex heatmap interaction genes
+
+```{r}
+cols <- colnames(df_norm_pop_grd_mean)
+
+# Extract population labels (everything after the dot)
+pop_raw <- sub(".*\\.", "", colnames(df_norm_pop_grd_mean))
+
+pop_map <- c("NB" = "R1", "SC" = "S1", "ER" = "R2", "KC" = "S2")
+
+pop_labels <- pop_map[pop_raw]
+
+# Convert pop labels to factor
+pop_factor <- factor(pop_labels, levels = c("R1", "S1", "R2", "S2"))
+
+# Extract numeric dose (everything before the dot)
+dose_idx <- as.numeric(sub("\\..*", "", cols))
+dose_levels <- c("C", "0.006", "0.06", "0.6", "6", "60", "600")
+dose_text <- dose_levels[dose_idx + 1]
+
+dose_norm <- (dose_idx - min(dose_idx)) / (max(dose_idx) - min(dose_idx))
+
+# Northern/Southern
+# Map populations to regions
+region_labels <- ifelse(pop_labels %in% c("R1","S1"), "Northern", "Southern")
+
+# Identify contiguous column slices
+region_slices <- rle(region_labels)  # lengths and values of contiguous regions
+n_slices <- length(region_slices$lengths)
+
+# Identify the contiguous indices for each region
+northern_idx <- which(region_labels == "Northern")
+southern_idx <- which(region_labels == "Southern")
+
+# --- Create black wedge gradient for dose ---
+# normalize dose 0–1 range, map to grayscale from white→black
+dose_pal <- colorRamp2(c(0,1), c("white", "black"))
+
+
+pop_colors <- c("R1" = "#2166ac",   # dark blue
+                "S1" = "#92c5de",   # light blue
+                "R2" = "#FF0000",   # dark orange
+                "S2" = "#f4a582")   # light orange
+
+col_fun <- circlize::colorRamp2(
+  c(-2, 0, 2),
+  c("aquamarine", "black", "yellow")
+)
+
+# --- Create annotations ---
+ha <- HeatmapAnnotation(
+  Region = anno_empty(border=FALSE),
+  Population = anno_block(
+    gp = gpar(fill = pop_colors, col = NA),
+    labels = levels(pop_factor),
+    labels_gp = gpar(col ="black", fontsize = 10, fontface ="bold")
+  ),
+  `Conc (uM)` = anno_simple(
+    x = dose_norm,
+    col = dose_pal,
+    height = unit(4, "mm"),
+    border = TRUE
+  ),
+  Dose_label = anno_text(
+    dose_text,
+    which = "column",
+    rot = 90,
+    location = 0.5,
+    just = "center",
+    gp = gpar(col = "black", fontsize = 8)
+  ),
+  annotation_name_side = "left",       # shows labels on the left side
+  annotation_name_gp = gpar(fontsize = 10, fontface = "bold")
+)
+
+mat_scaled <- t(scale(t(as.matrix(df_norm_pop_grd_mean))))
+
+ht <- Heatmap(
+  mat_scaled,
+  column_split = pop_factor,
+  name = "Expression (z)",
+  col = col_fun,
+  cluster_columns = FALSE,
+  cluster_rows = TRUE,
+  show_row_names = FALSE,
+  top_annotation = ha,
+  row_title = "Genes",
+  column_title = "Population genes in response to PCB-126",
+  heatmap_legend_param = list(title = "Row z-score")
+)
+
+# --- Draw heatmap ---
+png(file.path(plot_dir, "pcb_sumzero_grp_avg_grd_mean_norm.gene.pop.heatmap.png"), width=2000, height=1200, res=150)
+
+ht_drawn <- draw(ht, heatmap_legend_side="right", annotation_legend_side="right")
+
+group_block_anno = function(group, Region_anno, gp = gpar(),
+    label = NULL, label_gp = gpar()) {
+
+    seekViewport(qq("annotation_@{Region_anno}_@{min(group)}"))
+    loc1 = deviceLoc(x = unit(0, "npc"), y = unit(0, "npc"))
+    seekViewport(qq("annotation_@{Region_anno}_@{max(group)}"))
+    loc2 = deviceLoc(x = unit(1, "npc"), y = unit(1, "npc"))
+
+    seekViewport("global")
+    grid.rect(loc1$x, loc1$y, width = loc2$x - loc1$x, height = loc2$y - loc1$y,
+        just = c("left", "bottom"), gp = gp)
+    if(!is.null(label)) {
+        grid.text(label, x = (loc1$x + loc2$x)*0.5, y = (loc1$y + loc2$y)*0.5, gp = label_gp)
+    }
+}
+
+group_block_anno(1:2, "Region", gp = gpar(fill = "#99999900"), label = "Northern")
+group_block_anno(3:4, "Region", gp = gpar(fill = "#99999900"), label = "Southern")
+
+decorate_annotation("Population", {
+  grid.text("Population",
+            x = unit(-1, "mm"),      # move it left of the annotation bar
+            y = 0.5,                 # vertically centered
+            just = "right",          # right-align the text to the annotation
+            rot = 0,                 # 0° → horizontal text
+            gp = gpar(fontsize = 10, fontface = "bold"))
+})
+
+dev.off()
+```
+
+## 4.0 Specific population contrasts
+
+```{r}
+###what if I'm not interested in all contrasts equally?
+colnames(design_multi) <- make.names(colnames(design_multi))
+colnames(design_multi)
+coef_names <- colnames(design_multi)
+coef_names
+
+
+cont.pop <- makeContrasts(
+  NBvSC_slope = -2*conc.popSC-conc.popER-conc.popKC, # define NB vs SC slope
+  NBvSC=
+  ERvKC_slope = conc.popER-conc.popKC, # define ER vs KC slope
+  levels=colnames(design_multi))
+print(cont.pop)
+```
+
+##cyp1a expression
+
+```{r}
+library(ggplot2)
+library(dplyr)
+library(tibble)
+
+# Extract expression and make a data frame
+cyp_df <- tibble(
+  sample_id = colnames(txi.rsem$counts),
+  expression = as.numeric(txi.rsem$counts["LOC105930482", ])
+) %>%
+  # Join with metadata by sample_id
+  left_join(pcb_metadata.df, by = "sample_id")
+
+# Make the boxplot
+ggplot(cyp_df, aes(x = factor(conc), y = expression, fill = pop)) +
+  geom_boxplot() +
+  geom_jitter(width = 0.1, aes(color = pop), size = 2, alpha = 0.7) +
+  scale_fill_manual(values = c(
+    "SC" = "#1f77b4",   # blue
+    "NB" = "#ff7f0e",   # orange
+    "ER" = "#2ca02c",   # green
+    "KC" = "#d62728" # red, change if needed
+  )) +
+  scale_color_manual(values = c(
+    "SC" = "#1f77b4", 
+    "NB" = "#ff7f0e", 
+    "ER" = "#2ca02c", 
+    "KC" = "#d62728"
+  )) +
+  labs(
+    x = "Dose",
+    y = "CYP1A expression",
+    title = "CYP1A expression across doses and populations"
+  ) +
+  theme_minimal()
+```
